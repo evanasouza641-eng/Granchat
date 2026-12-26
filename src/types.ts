@@ -24,6 +24,7 @@ export type Message = {
   body: string
   created_at: string
   media_path: string | null
-  media_type: 'image' | 'video' | null
+  media_type: 'image' | 'video' | 'audio' | `audio/${string}` | null
   media_name: string | null
+  media_url: string | null
 }
