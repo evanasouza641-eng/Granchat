@@ -12,7 +12,7 @@ cp .env.example .env
 npm run dev
 ```
 
-Crie um projeto no [Supabase](https://supabase.com/), configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` no `.env` e aplique `supabase/migrations/20261226000000_granchat.sql` pelo SQL Editor ou pela Supabase CLI. Não use a chave `service_role` no cliente.
+Crie um projeto no [Supabase](https://supabase.com/), configure `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` no `.env` e aplique todas as migrações em `supabase/migrations/` pelo SQL Editor ou pela Supabase CLI. Não use a chave `service_role` no cliente.
 
 Em **Authentication → Providers → Email**, desative **Confirm email**. A tela de cadastro pede somente username, nome de exibição opcional e senha; o app gera internamente `<username-em-minúsculas>@granchat.app` para o Supabase Auth. O trigger da migração cria o perfil, valida o formato e impõe username único. A confirmação por e-mail precisa estar desligada porque esse endereço é interno e não recebe mensagens.
 
@@ -20,8 +20,12 @@ Em **Authentication → Providers → Email**, desative **Confirm email**. A tel
 
 - Cadastro/login exclusivamente com `@usuário` e senha.
 - Busca de perfis e conversas diretas individuais.
-- Mensagens em tempo real via Supabase Realtime com políticas RLS por participante.
+- Mensagens, fotos e vídeos em tempo real, além de um seletor rápido de emojis.
+- Ligações de voz e vídeo com WebRTC e sinalização Broadcast privada do Supabase Realtime.
+- Uploads no bucket público `chat-media`, limitado a 100 MB e a formatos comuns de imagem/vídeo.
 - PWA instalável, ícone, manifest, cache do shell e layout compatível com a safe area do iPhone.
+
+O bucket `chat-media` é público: qualquer pessoa com o link direto de uma mídia pode visualizá-la. O envio exige autenticação e participação na conversa. Ligações pedem permissão de microfone/câmera, exigem HTTPS fora de `localhost` e usam servidores STUN; para redes restritivas, configure um servidor TURN na infraestrutura WebRTC.
 
 ## Build
 
