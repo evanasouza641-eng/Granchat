@@ -1,6 +1,7 @@
 import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  BadgeCheck,
   Check,
   CheckCheck,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
   Smile,
   X,
   Video,
+  UserRound,
 } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase, usernameEmail } from './lib/supabase'
@@ -25,6 +27,16 @@ import { useCall } from './lib/useCall'
 import type { Conversation, Message, Profile } from './types'
 
 type AuthMode = 'login' | 'signup'
+type VerificationRequest = {
+  id: string
+  user_id: string
+  full_name: string
+  reason: string
+  proof_url: string
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: string
+  profiles: Pick<Profile, 'username' | 'avatar_url'> | Array<Pick<Profile, 'username' | 'avatar_url'>> | null
+}
 
 const QUICK_EMOJIS = ['😀', '😂', '😊', '😍', '🤔', '🙌', '👏', '👍', '👎', '🙏', '💚', '❤️', '🎉', '🔥', '✨', '💡', '✅', '👀', '🚀', '💪', '🤝', '☕', '📌', '🫡']
 
@@ -185,6 +197,289 @@ function AuthScreen() {
   )
 }
 
+function ProfileScreen({
+  profile,
+  userId,
+  isAdmin,
+  onHome,
+  onAdmin,
+  onProfileChange,
+}: {
+  profile: Profile
+  userId: string
+  isAdmin: boolean
+  onHome: () => void
+  onAdmin: () => void
+  onProfileChange: (profile: Profile) => void
+}) {
+  const [pendingRequest, setPendingRequest] = useState(false)
+  const [checkingRequest, setCheckingRequest] = useState(true)
+  const [fullName, setFullName] = useState('')
+  const [reason, setReason] = useState('')
+  const [proofUrl, setProofUrl] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const avatarInput = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!supabase) return
+    let current = true
+    supabase
+      .from('verification_requests')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('status', 'pending')
+      .maybeSingle()
+      .then(({ data, error: requestError }) => {
+        if (!current) return
+        if (requestError) setError(requestError.message)
+        else setPendingRequest(Boolean(data))
+        setCheckingRequest(false)
+      })
+    return () => { current = false }
+  }, [userId])
+
+  async function uploadAvatar(file: File) {
+    if (!supabase) return
+    setError('')
+    setNotice('')
+    if (!file.type.startsWith('image/')) {
+      setError('Escolha um arquivo de imagem.')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('A foto deve ter no máximo 5 MB.')
+      return
+    }
+    const extensions: Record<string, string> = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/webp': 'webp',
+      'image/gif': 'gif',
+    }
+    const extension = extensions[file.type]
+    if (!extension) {
+      setError('Formato não aceito. Use JPEG, PNG, WebP ou GIF.')
+      return
+    }
+    setBusy(true)
+    const path = `${userId}/${crypto.randomUUID()}.${extension}`
+    try {
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(path, file, { cacheControl: '3600', contentType: file.type, upsert: false })
+      if (uploadError) throw uploadError
+
+      const avatarUrl = supabase.storage.from('avatars').getPublicUrl(path).data.publicUrl
+      const { error: updateError } = await supabase
+        .from('profiles')
+        .update({ avatar_url: avatarUrl })
+        .eq('id', userId)
+      if (updateError) {
+        const { error: cleanupError } = await supabase.storage.from('avatars').remove([path])
+        if (cleanupError) {
+          throw new Error(`${updateError.message} A foto enviada não pôde ser removida: ${cleanupError.message}`)
+        }
+        throw updateError
+      }
+      onProfileChange({ ...profile, avatar_url: avatarUrl })
+      setNotice('Foto de perfil atualizada.')
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível atualizar a foto.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submitVerificationRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!supabase) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const { error: insertError } = await supabase.from('verification_requests').insert({
+        user_id: userId,
+        full_name: fullName.trim(),
+        reason: reason.trim(),
+        proof_url: proofUrl.trim(),
+        status: 'pending',
+      })
+      if (insertError) throw insertError
+      setPendingRequest(true)
+      setNotice('Solicitação enviada para análise da equipe.')
+      setFullName('')
+      setReason('')
+      setProofUrl('')
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível enviar a solicitação.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="app-page">
+      <header className="app-page-header">
+        <button className="text-action page-back" onClick={onHome}><ArrowLeft size={16} /> Voltar às conversas</button>
+        {isAdmin && <button className="primary-button compact-button" onClick={onAdmin}><ShieldCheck size={16} /> Painel da Equipe</button>}
+      </header>
+      <section className="settings-card">
+        <span className="eyebrow">SUA CONTA</span>
+        <h1>Perfil</h1>
+        <div className="profile-editor">
+          <Avatar profile={profile} size="large" />
+          <div className="profile-editor-copy">
+            <strong>{profile.display_name}</strong>
+            <span>@{profile.username}</span>
+            <input
+              ref={avatarInput}
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="visually-hidden"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                if (file) void uploadAvatar(file)
+                event.currentTarget.value = ''
+              }}
+              type="file"
+            />
+            <button className="text-action" disabled={busy} onClick={() => avatarInput.current?.click()} type="button">
+              {busy ? <LoaderCircle className="spin" size={15} /> : <ImagePlus size={15} />} Escolher foto
+            </button>
+          </div>
+        </div>
+        <div className="verification-section">
+          <span className="eyebrow">SELO DE VERIFICAÇÃO</span>
+          {profile.is_verified ? (
+            <p className="verification-status"><BadgeCheck size={19} /> Conta Verificada pela Equipe</p>
+          ) : checkingRequest ? (
+            <p className="verification-status"><LoaderCircle className="spin" size={17} /> Consultando solicitação...</p>
+          ) : pendingRequest ? (
+            <p className="verification-status">Solicitação em análise pela equipe</p>
+          ) : (
+            <>
+              <p className="settings-help">Envie suas informações para solicitar a verificação da conta.</p>
+              <form className="settings-form" onSubmit={(event) => void submitVerificationRequest(event)}>
+                <label className="field-label">
+                  Nome completo / Empresa
+                  <input maxLength={120} onChange={(event) => setFullName(event.target.value)} required value={fullName} />
+                </label>
+                <label className="field-label">
+                  Motivo do pedido
+                  <textarea maxLength={2000} onChange={(event) => setReason(event.target.value)} required rows={4} value={reason} />
+                </label>
+                <label className="field-label">
+                  Link ou documento de comprovação
+                  <input
+                    maxLength={2048}
+                    onChange={(event) => setProofUrl(event.target.value)}
+                    placeholder="https://..."
+                    required
+                    type="url"
+                    value={proofUrl}
+                  />
+                </label>
+                <button className="primary-button compact-button" disabled={busy} type="submit">
+                  {busy ? <LoaderCircle className="spin" size={16} /> : <BadgeCheck size={16} />} Solicitar verificação
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+        {error && <p className="form-message form-error" role="alert">{error}</p>}
+        {notice && <p className="form-message form-notice" role="status">{notice}</p>}
+      </section>
+    </main>
+  )
+}
+
+function AdminScreen({ onHome }: { onHome: () => void }) {
+  const [requests, setRequests] = useState<VerificationRequest[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState('')
+
+  const loadRequests = useCallback(async () => {
+    if (!supabase) return
+    setLoading(true)
+    const { data, error: loadError } = await supabase
+      .from('verification_requests')
+      .select('id,user_id,full_name,reason,proof_url,status,created_at,profiles(username,avatar_url)')
+      .order('created_at', { ascending: false })
+    if (loadError) setError(loadError.message)
+    else {
+      setError('')
+      setRequests((data ?? []) as VerificationRequest[])
+    }
+    setLoading(false)
+  }, [])
+
+  useEffect(() => { void loadRequests() }, [loadRequests])
+
+  async function reviewRequest(request: VerificationRequest, approve: boolean) {
+    if (!supabase) return
+    setBusyId(request.id)
+    setError('')
+    const result = approve
+      ? await supabase.rpc('approve_verification_request', { req_id: request.id })
+      : await supabase.from('verification_requests').update({ status: 'rejected' }).eq('id', request.id)
+    if (result.error) setError(result.error.message)
+    else await loadRequests()
+    setBusyId(null)
+  }
+
+  return (
+    <main className="app-page admin-page">
+      <header className="app-page-header">
+        <button className="text-action page-back" onClick={onHome}><ArrowLeft size={16} /> Voltar às conversas</button>
+      </header>
+      <section className="settings-card admin-card">
+        <span className="eyebrow">GRANCHAT · EQUIPE</span>
+        <h1>Painel da Equipe</h1>
+        <p className="settings-help">Solicitações de selo de verificação.</p>
+        {error && <p className="form-message form-error" role="alert">{error}</p>}
+        {loading ? (
+          <div className="list-state"><LoaderCircle className="spin" size={19} />Carregando solicitações...</div>
+        ) : requests.length ? (
+          <div className="request-list">
+            {requests.map((request) => {
+              const requester = Array.isArray(request.profiles) ? request.profiles[0] : request.profiles
+              return (
+                <article className="request-card" key={request.id}>
+                  <div className="request-user">
+                    {requester && <Avatar profile={{ username: requester.username, display_name: requester.username, avatar_url: requester.avatar_url }} size="small" />}
+                    <strong>@{requester?.username ?? 'usuário indisponível'}</strong>
+                    <span className={`request-status request-${request.status}`}>{request.status}</span>
+                  </div>
+                  <dl className="request-details">
+                    <div><dt>Nome completo / Empresa</dt><dd>{request.full_name}</dd></div>
+                    <div><dt>Motivo</dt><dd>{request.reason}</dd></div>
+                    <div><dt>Comprovação</dt><dd><a href={request.proof_url} rel="noreferrer" target="_blank">{request.proof_url}</a></dd></div>
+                    <div><dt>Data</dt><dd>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(request.created_at))}</dd></div>
+                  </dl>
+                  {request.status === 'pending' && (
+                    <div className="request-actions">
+                      <button className="primary-button compact-button" disabled={busyId !== null} onClick={() => void reviewRequest(request, true)}>
+                        {busyId === request.id ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />} Aprovar
+                      </button>
+                      <button className="secondary-button compact-button" disabled={busyId !== null} onClick={() => void reviewRequest(request, false)}>
+                        Recusar
+                      </button>
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="search-prompt"><strong>Nenhuma solicitação encontrada</strong></div>
+        )}
+      </section>
+    </main>
+  )
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checkingSession, setCheckingSession] = useState(true)
@@ -204,10 +499,64 @@ function App() {
   const [mobileChatOpen, setMobileChatOpen] = useState(false)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [uploadingMedia, setUploadingMedia] = useState(false)
+  const [route, setRoute] = useState(window.location.pathname)
+  const [profileRecord, setProfileRecord] = useState<Profile | null>(null)
+  const [profileLoadedUserId, setProfileLoadedUserId] = useState<string | null>(null)
   const endOfMessages = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const user = session?.user
+  const fallbackProfile: Profile = {
+    id: user?.id ?? '',
+    username: (user?.user_metadata.username as string | undefined) ?? user?.email?.split('@')[0] ?? 'voce',
+    display_name: (user?.user_metadata.display_name as string | undefined) ?? user?.email?.split('@')[0] ?? 'Você',
+    avatar_url: null,
+    is_verified: false,
+  }
+  const ownProfile = profileRecord && profileRecord.id === user?.id ? profileRecord : fallbackProfile
+  const isAdmin = (profileRecord?.id === user?.id && profileRecord?.username.toLowerCase() === 'danzinho')
+    || user?.email?.toLowerCase() === 'danzinho@granchat.app'
+
+  function navigate(path: string) {
+    window.history.pushState({}, '', path)
+    setRoute(path)
+  }
+
+  useEffect(() => {
+    const onPopState = () => setRoute(window.location.pathname)
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  useEffect(() => {
+    if (!user || !supabase) {
+      setProfileRecord(null)
+      setProfileLoadedUserId(null)
+      return
+    }
+    let current = true
+    setProfileLoadedUserId(null)
+    supabase
+      .from('profiles')
+      .select('id,username,display_name,avatar_url,is_verified')
+      .eq('id', user.id)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!current) return
+        if (error) setPageError(error.message)
+        else if (data) setProfileRecord(data as Profile)
+        setProfileLoadedUserId(user.id)
+      })
+    return () => { current = false }
+  }, [user?.id])
+
+  useEffect(() => {
+    if (checkingSession || route !== '/admin') return
+    if (!user || (profileLoadedUserId === user.id && !isAdmin)) {
+      window.history.replaceState({}, '', '/')
+      setRoute('/')
+    }
+  }, [checkingSession, route, user, profileLoadedUserId, isAdmin])
   const call = useCall(
     conversations.map((conversation) => ({
       id: conversation.id,
@@ -250,7 +599,7 @@ function App() {
       const rows = data ?? []
       const contactIds = rows.map((row) => row.user_one === user.id ? row.user_two : row.user_one)
       const { data: contactData, error: profileError } = contactIds.length
-        ? await supabase.from('profiles').select('id,username,display_name,avatar_url').in('id', contactIds)
+        ? await supabase.from('profiles').select('id,username,display_name,avatar_url,is_verified').in('id', contactIds)
         : { data: [], error: null }
       if (profileError) throw profileError
       const contactMap = new Map((contactData ?? []).map((profile) => [profile.id, profile as Profile]))
@@ -346,7 +695,7 @@ function App() {
     const timer = window.setTimeout(async () => {
       const { data, error } = await client
         .from('profiles')
-        .select('id,username,display_name,avatar_url')
+        .select('id,username,display_name,avatar_url,is_verified')
         .ilike('username', `${query}%`)
         .neq('id', user?.id ?? '')
         .order('username')
@@ -512,11 +861,21 @@ function App() {
   }
   if (!session) return <AuthScreen />
 
-  const ownProfile = {
-    id: user?.id ?? '',
-    username: (user?.user_metadata.username as string | undefined) ?? user?.email?.split('@')[0] ?? 'voce',
-    display_name: (user?.user_metadata.display_name as string | undefined) ?? user?.email?.split('@')[0] ?? 'Você',
-    avatar_url: null,
+  if (route === '/profile') {
+    return (
+      <ProfileScreen
+        isAdmin={isAdmin}
+        onAdmin={() => navigate('/admin')}
+        onHome={() => navigate('/')}
+        onProfileChange={setProfileRecord}
+        profile={ownProfile}
+        userId={user?.id ?? ''}
+      />
+    )
+  }
+  if (route === '/admin') {
+    if (!isAdmin || !user) return <main className="loading-screen"><LoaderCircle className="spin" size={24} /></main>
+    return <AdminScreen onHome={() => navigate('/')} />
   }
 
   return (
@@ -528,6 +887,8 @@ function App() {
             <span>gran<span className="brand-light">chat</span></span>
           </div>
           <div className="header-actions">
+            {isAdmin && <button className="header-text-button" onClick={() => navigate('/admin')}><ShieldCheck size={16} /> Painel da Equipe</button>}
+            <button aria-label="Meu perfil" className="icon-button" onClick={() => navigate('/profile')} title="Meu perfil" type="button"><UserRound size={18} /></button>
             <button aria-label="Nova conversa" className="icon-button new-chat-button" onClick={() => setShowNewChat(true)} title="Nova conversa">
               <Plus size={21} />
             </button>
@@ -570,7 +931,8 @@ function App() {
               <Avatar profile={conversation.contact} />
               <span className="conversation-copy">
                 <span className="conversation-title">
-                  <strong>{conversation.contact.display_name}</strong>
+                  <strong><span>{conversation.contact.display_name}</span>{conversation.contact.is_verified && <BadgeCheck aria-label="Conta verificada" className="verified-badge" size={15} />}</strong>
+                  {conversation.contact.is_verified && <BadgeCheck aria-label="Conta verificada" className="verified-badge" size={15} />}
                   <time>{formatTime(conversation.last_message_at)}</time>
                 </span>
                 <span className="conversation-preview">
@@ -588,14 +950,14 @@ function App() {
             </div>
           )}
         </div>
-        <footer className="user-footer">
+        <button className="user-footer profile-footer" onClick={() => navigate('/profile')} type="button">
           <Avatar profile={ownProfile} size="small" />
           <div className="user-footer-copy">
             <strong>{ownProfile.display_name}</strong>
             <span>@{ownProfile.username}</span>
           </div>
           <span className="online-indicator" title="Conectado" />
-        </footer>
+        </button>
       </section>
 
       <section className={`chat-panel ${mobileChatOpen ? 'mobile-visible' : ''}`}>
@@ -607,7 +969,7 @@ function App() {
               </button>
               <Avatar profile={activeConversation.contact} size="small" />
               <div className="chat-contact">
-                <strong>{activeConversation.contact.display_name}</strong>
+                <strong><span>{activeConversation.contact.display_name}</span>{activeConversation.contact.is_verified && <BadgeCheck aria-label="Conta verificada" className="verified-badge" size={15} />}</strong>
                 <span>@{activeConversation.contact.username}</span>
               </div>
               <div className="chat-call-actions">
@@ -820,7 +1182,7 @@ function App() {
               ) : profiles.length ? profiles.map((profile) => (
                 <button className="profile-result" key={profile.id} onClick={() => void openConversation(profile)} disabled={openingConversation !== null}>
                   <Avatar profile={profile} />
-                  <span className="profile-result-copy"><strong>{profile.display_name}</strong><span>@{profile.username}</span></span>
+                  <span className="profile-result-copy"><strong><span>{profile.display_name}</span>{profile.is_verified && <BadgeCheck aria-label="Conta verificada" className="verified-badge" size={15} />}</strong><span>@{profile.username}</span></span>
                   {openingConversation === profile.id ? <LoaderCircle className="spin" size={18} /> : <ChevronRight size={18} />}
                 </button>
               )) : (
@@ -848,6 +1210,7 @@ function App() {
             username: call.call.contactName,
             display_name: call.call.contactName,
             avatar_url: null,
+            is_verified: false,
           }}
           remoteStream={call.remoteStream}
           status={call.status}
