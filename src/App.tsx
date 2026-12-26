@@ -2,9 +2,11 @@ import { FormEvent, KeyboardEvent, useCallback, useEffect, useMemo, useRef, useS
 import {
   ArrowLeft,
   BadgeCheck,
+  Bell,
   Check,
   CheckCheck,
   ChevronRight,
+  Headphones,
   ImagePlus,
   LoaderCircle,
   LogOut,
@@ -36,6 +38,23 @@ type VerificationRequest = {
   status: 'pending' | 'approved' | 'rejected'
   created_at: string
   profiles: Pick<Profile, 'username' | 'avatar_url'> | Array<Pick<Profile, 'username' | 'avatar_url'>> | null
+}
+type SupportTicket = {
+  id: string
+  user_id: string
+  subject: string
+  message: string
+  status: 'open' | 'answered'
+  admin_reply: string | null
+  created_at: string
+  profiles: Pick<Profile, 'username'> | Array<Pick<Profile, 'username'>> | null
+}
+type UserNotification = {
+  id: string
+  user_id: string | null
+  title: string
+  message: string
+  created_at: string
 }
 
 const QUICK_EMOJIS = ['😀', '😂', '😊', '😍', '🤔', '🙌', '👏', '👍', '👎', '🙏', '💚', '❤️', '🎉', '🔥', '✨', '💡', '✅', '👀', '🚀', '💪', '🤝', '☕', '📌', '🫡']
@@ -204,6 +223,7 @@ function ProfileScreen({
   onHome,
   onAdmin,
   onProfileChange,
+  onNotificationRead,
 }: {
   profile: Profile
   userId: string
@@ -211,6 +231,7 @@ function ProfileScreen({
   onHome: () => void
   onAdmin: () => void
   onProfileChange: (profile: Profile) => void
+  onNotificationRead: () => void
 }) {
   const [pendingRequest, setPendingRequest] = useState(false)
   const [checkingRequest, setCheckingRequest] = useState(true)
@@ -220,7 +241,56 @@ function ProfileScreen({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([])
+  const [supportSubject, setSupportSubject] = useState('')
+  const [supportMessage, setSupportMessage] = useState('')
+  const [supportBusy, setSupportBusy] = useState(false)
+  const [supportError, setSupportError] = useState('')
+  const [notifications, setNotifications] = useState<UserNotification[]>([])
+  const [readNotificationIds, setReadNotificationIds] = useState<Set<string>>(new Set())
+  const [notificationError, setNotificationError] = useState('')
   const avatarInput = useRef<HTMLInputElement>(null)
+
+  const loadSupportTickets = useCallback(async () => {
+    if (!supabase) return
+    const { data, error: loadError } = await supabase
+      .from('support_tickets')
+      .select('id,user_id,subject,message,status,admin_reply,created_at')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+    if (loadError) setSupportError(loadError.message)
+    else setSupportTickets((data ?? []) as SupportTicket[])
+  }, [userId])
+
+  const loadNotifications = useCallback(async () => {
+    if (!supabase) return
+    const { data, error: loadError } = await supabase
+      .from('notifications')
+      .select('id,user_id,title,message,created_at')
+      .or(`user_id.eq.${userId},user_id.is.null`)
+      .order('created_at', { ascending: false })
+    if (loadError) {
+      setNotificationError(loadError.message)
+      return
+    }
+    const rows = (data ?? []) as UserNotification[]
+    setNotifications(rows)
+    if (!rows.length) {
+      setReadNotificationIds(new Set())
+      setNotificationError('')
+      return
+    }
+    const { data: reads, error: readsError } = await supabase
+      .from('notification_reads')
+      .select('notification_id')
+      .eq('user_id', userId)
+      .in('notification_id', rows.map((notification) => notification.id))
+    if (readsError) setNotificationError(readsError.message)
+    else {
+      setReadNotificationIds(new Set((reads ?? []).map((read) => read.notification_id)))
+      setNotificationError('')
+    }
+  }, [userId])
 
   useEffect(() => {
     if (!supabase) return
@@ -239,6 +309,32 @@ function ProfileScreen({
       })
     return () => { current = false }
   }, [userId])
+
+  useEffect(() => {
+    if (!supabase) return
+    void loadSupportTickets()
+    void loadNotifications()
+    const client = supabase
+    const channel = client
+      .channel(`profile-updates-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets', filter: `user_id=eq.${userId}` }, () => {
+        void loadSupportTickets()
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, () => {
+        void loadNotifications()
+      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notification_reads', filter: `user_id=eq.${userId}` }, () => {
+        void loadNotifications()
+      })
+      .subscribe()
+    return () => { void client.removeChannel(channel) }
+  }, [userId, loadSupportTickets, loadNotifications])
+
+  useEffect(() => {
+    if (window.location.hash === '#notifications') {
+      document.getElementById('notifications')?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [])
 
   async function uploadAvatar(file: File) {
     if (!supabase) return
@@ -319,6 +415,42 @@ function ProfileScreen({
     }
   }
 
+  async function submitSupportTicket(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!supabase) return
+    setSupportBusy(true)
+    setSupportError('')
+    try {
+      const { error: insertError } = await supabase.from('support_tickets').insert({
+        user_id: userId,
+        subject: supportSubject.trim(),
+        message: supportMessage.trim(),
+        status: 'open',
+      })
+      if (insertError) throw insertError
+      setSupportSubject('')
+      setSupportMessage('')
+      await loadSupportTickets()
+    } catch (caught) {
+      setSupportError(caught instanceof Error ? caught.message : 'Não foi possível enviar o chamado.')
+    } finally {
+      setSupportBusy(false)
+    }
+  }
+
+  async function markNotificationRead(notificationId: string) {
+    if (!supabase) return
+    const { error: insertError } = await supabase.from('notification_reads').upsert(
+      { notification_id: notificationId, user_id: userId },
+      { onConflict: 'notification_id,user_id', ignoreDuplicates: true },
+    )
+    if (insertError) setNotificationError(insertError.message)
+    else {
+      setReadNotificationIds((current) => new Set(current).add(notificationId))
+      onNotificationRead()
+    }
+  }
+
   return (
     <main className="app-page">
       <header className="app-page-header">
@@ -387,6 +519,61 @@ function ProfileScreen({
             </>
           )}
         </div>
+        <section className="profile-extra-section">
+          <span className="eyebrow">SUPORTE / AJUDA</span>
+          <h2><Headphones size={18} /> Fale com a equipe</h2>
+          <p className="settings-help">Envie sua dúvida ou solicitação. A equipe responderá por aqui.</p>
+          <form className="settings-form" onSubmit={(event) => void submitSupportTicket(event)}>
+            <label className="field-label">
+              Assunto
+              <input maxLength={120} onChange={(event) => setSupportSubject(event.target.value)} required value={supportSubject} />
+            </label>
+            <label className="field-label">
+              Mensagem
+              <textarea maxLength={5000} onChange={(event) => setSupportMessage(event.target.value)} required rows={4} value={supportMessage} />
+            </label>
+            <button className="primary-button compact-button" disabled={supportBusy} type="submit">
+              {supportBusy ? <LoaderCircle className="spin" size={16} /> : <Send size={15} />} Enviar chamado
+            </button>
+          </form>
+          {supportError && <p className="form-message form-error" role="alert">{supportError}</p>}
+          <div className="support-ticket-list">
+            {supportTickets.map((ticket) => (
+              <article className="support-ticket" key={ticket.id}>
+                <div className="support-ticket-heading">
+                  <strong>{ticket.subject}</strong>
+                  <span className={`request-status ${ticket.status === 'answered' ? 'request-approved' : ''}`}>
+                    {ticket.status === 'answered' ? 'Respondido' : 'Aberto'}
+                  </span>
+                </div>
+                <p>{ticket.message}</p>
+                {ticket.admin_reply && <div className="support-reply"><strong>Resposta da equipe</strong><p>{ticket.admin_reply}</p></div>}
+              </article>
+            ))}
+            {!supportTickets.length && <p className="empty-hint">Você ainda não enviou chamados.</p>}
+          </div>
+        </section>
+        <section className="profile-extra-section" id="notifications">
+          <span className="eyebrow">NOTIFICAÇÕES</span>
+          <h2><Bell size={18} /> Avisos para você</h2>
+          {notificationError && <p className="form-message form-error" role="alert">{notificationError}</p>}
+          <div className="notification-list">
+            {notifications.map((notification) => {
+              const isRead = readNotificationIds.has(notification.id)
+              return (
+                <article className={`notification-card ${isRead ? 'notification-read' : ''}`} key={notification.id}>
+                  <div className="notification-heading">
+                    <strong>{notification.title}</strong>
+                    <time>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(notification.created_at))}</time>
+                  </div>
+                  <p>{notification.message}</p>
+                  {!isRead && <button className="text-action" onClick={() => void markNotificationRead(notification.id)} type="button">Marcar como lida</button>}
+                </article>
+              )
+            })}
+            {!notifications.length && <p className="empty-hint">Você não tem notificações.</p>}
+          </div>
+        </section>
         {error && <p className="form-message form-error" role="alert">{error}</p>}
         {notice && <p className="form-message form-notice" role="status">{notice}</p>}
       </section>
@@ -399,6 +586,16 @@ function AdminScreen({ onHome }: { onHome: () => void }) {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [tab, setTab] = useState<'verification' | 'support' | 'notifications'>('verification')
+  const [tickets, setTickets] = useState<SupportTicket[]>([])
+  const [loadingTickets, setLoadingTickets] = useState(false)
+  const [ticketReplies, setTicketReplies] = useState<Record<string, string>>({})
+  const [notificationTitle, setNotificationTitle] = useState('')
+  const [notificationMessage, setNotificationMessage] = useState('')
+  const [notificationAudience, setNotificationAudience] = useState<'all' | 'user'>('all')
+  const [notificationUsername, setNotificationUsername] = useState('')
+  const [notificationBusy, setNotificationBusy] = useState(false)
+  const [notice, setNotice] = useState('')
 
   const loadRequests = useCallback(async () => {
     if (!supabase) return
@@ -415,7 +612,22 @@ function AdminScreen({ onHome }: { onHome: () => void }) {
     setLoading(false)
   }, [])
 
+  const loadTickets = useCallback(async () => {
+    if (!supabase) return
+    setLoadingTickets(true)
+    const { data, error: loadError } = await supabase
+      .from('support_tickets')
+      .select('id,user_id,subject,message,status,admin_reply,created_at,profiles(username)')
+      .order('created_at', { ascending: false })
+    if (loadError) setError(loadError.message)
+    else setTickets((data ?? []) as SupportTicket[])
+    setLoadingTickets(false)
+  }, [])
+
   useEffect(() => { void loadRequests() }, [loadRequests])
+  useEffect(() => {
+    if (tab === 'support') void loadTickets()
+  }, [tab, loadTickets])
 
   async function reviewRequest(request: VerificationRequest, approve: boolean) {
     if (!supabase) return
@@ -423,10 +635,67 @@ function AdminScreen({ onHome }: { onHome: () => void }) {
     setError('')
     const result = approve
       ? await supabase.rpc('approve_verification_request', { req_id: request.id })
-      : await supabase.from('verification_requests').update({ status: 'rejected' }).eq('id', request.id)
+      : await supabase.rpc('reject_verification_request', { req_id: request.id })
     if (result.error) setError(result.error.message)
     else await loadRequests()
     setBusyId(null)
+  }
+
+  async function answerTicket(ticket: SupportTicket) {
+    if (!supabase) return
+    const reply = ticketReplies[ticket.id]?.trim()
+    if (!reply) {
+      setError('Escreva uma resposta antes de enviar.')
+      return
+    }
+    setBusyId(ticket.id)
+    setError('')
+    const { error: updateError } = await supabase
+      .from('support_tickets')
+      .update({ admin_reply: reply, status: 'answered' })
+      .eq('id', ticket.id)
+    if (updateError) setError(updateError.message)
+    else {
+      setTicketReplies((current) => ({ ...current, [ticket.id]: '' }))
+      await loadTickets()
+    }
+    setBusyId(null)
+  }
+
+  async function sendNotification(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!supabase) return
+    setNotificationBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      let targetUserId: string | null = null
+      if (notificationAudience === 'user') {
+        const username = notificationUsername.trim().replace(/^@/, '').toLowerCase()
+        const { data: target, error: targetError } = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('username', username)
+          .maybeSingle()
+        if (targetError) throw targetError
+        if (!target) throw new Error('Não encontramos esse usuário.')
+        targetUserId = target.id
+      }
+      const { error: insertError } = await supabase.from('notifications').insert({
+        user_id: targetUserId,
+        title: notificationTitle.trim(),
+        message: notificationMessage.trim(),
+      })
+      if (insertError) throw insertError
+      setNotificationTitle('')
+      setNotificationMessage('')
+      setNotificationUsername('')
+      setNotice('Notificação enviada.')
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível enviar a notificação.')
+    } finally {
+      setNotificationBusy(false)
+    }
   }
 
   return (
@@ -437,9 +706,13 @@ function AdminScreen({ onHome }: { onHome: () => void }) {
       <section className="settings-card admin-card">
         <span className="eyebrow">GRANCHAT · EQUIPE</span>
         <h1>Painel da Equipe</h1>
-        <p className="settings-help">Solicitações de selo de verificação.</p>
+        <div aria-label="Abas do painel" className="admin-tabs" role="tablist">
+          <button aria-selected={tab === 'verification'} className={tab === 'verification' ? 'admin-tab active' : 'admin-tab'} onClick={() => setTab('verification')} role="tab" type="button">Verificação</button>
+          <button aria-selected={tab === 'support'} className={tab === 'support' ? 'admin-tab active' : 'admin-tab'} onClick={() => setTab('support')} role="tab" type="button">Suporte</button>
+          <button aria-selected={tab === 'notifications'} className={tab === 'notifications' ? 'admin-tab active' : 'admin-tab'} onClick={() => setTab('notifications')} role="tab" type="button">Enviar Notificação</button>
+        </div>
         {error && <p className="form-message form-error" role="alert">{error}</p>}
-        {loading ? (
+        {tab === 'verification' && (loading ? (
           <div className="list-state"><LoaderCircle className="spin" size={19} />Carregando solicitações...</div>
         ) : requests.length ? (
           <div className="request-list">
@@ -474,6 +747,72 @@ function AdminScreen({ onHome }: { onHome: () => void }) {
           </div>
         ) : (
           <div className="search-prompt"><strong>Nenhuma solicitação encontrada</strong></div>
+        ))}
+        {tab === 'support' && (loadingTickets ? (
+          <div className="list-state"><LoaderCircle className="spin" size={19} />Carregando chamados...</div>
+        ) : tickets.length ? (
+          <div className="request-list">
+            {tickets.map((ticket) => {
+              const requester = Array.isArray(ticket.profiles) ? ticket.profiles[0] : ticket.profiles
+              return (
+                <article className="request-card" key={ticket.id}>
+                  <div className="request-user">
+                    <strong>@{requester?.username ?? 'usuário indisponível'}</strong>
+                    <span className={`request-status ${ticket.status === 'answered' ? 'request-approved' : ''}`}>{ticket.status === 'answered' ? 'Respondido' : 'Aberto'}</span>
+                  </div>
+                  <dl className="request-details">
+                    <div><dt>Assunto</dt><dd>{ticket.subject}</dd></div>
+                    <div><dt>Mensagem</dt><dd>{ticket.message}</dd></div>
+                    <div><dt>Data</dt><dd>{new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ticket.created_at))}</dd></div>
+                    {ticket.admin_reply && <div><dt>Resposta enviada</dt><dd>{ticket.admin_reply}</dd></div>}
+                  </dl>
+                  {ticket.status === 'open' && (
+                    <form className="settings-form" onSubmit={(event) => { event.preventDefault(); void answerTicket(ticket) }}>
+                      <label className="field-label">
+                        Resposta
+                        <textarea maxLength={5000} onChange={(event) => setTicketReplies((current) => ({ ...current, [ticket.id]: event.target.value }))} required rows={3} value={ticketReplies[ticket.id] ?? ''} />
+                      </label>
+                      <button className="primary-button compact-button" disabled={busyId !== null} type="submit">
+                        {busyId === ticket.id ? <LoaderCircle className="spin" size={15} /> : <Send size={15} />} Responder
+                      </button>
+                    </form>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        ) : (
+          <div className="search-prompt"><strong>Nenhum chamado encontrado</strong></div>
+        ))}
+        {tab === 'notifications' && (
+          <form className="settings-form admin-notification-form" onSubmit={(event) => void sendNotification(event)}>
+            <p className="settings-help">Envie um aviso para todos ou para um usuário específico.</p>
+            <label className="field-label">
+              Destinatário
+              <select onChange={(event) => setNotificationAudience(event.target.value as 'all' | 'user')} value={notificationAudience}>
+                <option value="all">Todos os usuários</option>
+                <option value="user">@usuario específico</option>
+              </select>
+            </label>
+            {notificationAudience === 'user' && (
+              <label className="field-label">
+                Usuário
+                <input autoCapitalize="none" maxLength={25} onChange={(event) => setNotificationUsername(event.target.value)} placeholder="@usuario" required value={notificationUsername} />
+              </label>
+            )}
+            <label className="field-label">
+              Título
+              <input maxLength={120} onChange={(event) => setNotificationTitle(event.target.value)} required value={notificationTitle} />
+            </label>
+            <label className="field-label">
+              Mensagem
+              <textarea maxLength={2000} onChange={(event) => setNotificationMessage(event.target.value)} required rows={5} value={notificationMessage} />
+            </label>
+            {notice && <p className="form-message form-notice" role="status">{notice}</p>}
+            <button className="primary-button compact-button" disabled={notificationBusy} type="submit">
+              {notificationBusy ? <LoaderCircle className="spin" size={16} /> : <Send size={15} />} Enviar notificação
+            </button>
+          </form>
         )}
       </section>
     </main>
@@ -502,6 +841,7 @@ function App() {
   const [route, setRoute] = useState(window.location.pathname)
   const [profileRecord, setProfileRecord] = useState<Profile | null>(null)
   const [profileLoadedUserId, setProfileLoadedUserId] = useState<string | null>(null)
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
   const endOfMessages = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -519,7 +859,7 @@ function App() {
 
   function navigate(path: string) {
     window.history.pushState({}, '', path)
-    setRoute(path)
+    setRoute(window.location.pathname)
   }
 
   useEffect(() => {
@@ -532,6 +872,7 @@ function App() {
     if (!user || !supabase) {
       setProfileRecord(null)
       setProfileLoadedUserId(null)
+      setUnreadNotificationCount(0)
       return
     }
     let current = true
@@ -548,6 +889,49 @@ function App() {
         setProfileLoadedUserId(user.id)
       })
     return () => { current = false }
+  }, [user?.id])
+
+  useEffect(() => {
+    if (!supabase || !user) {
+      setUnreadNotificationCount(0)
+      return
+    }
+    const client = supabase
+    let current = true
+    const loadUnreadCount = async () => {
+      const { data: rows, error: notificationsError } = await client
+        .from('notifications')
+        .select('id')
+        .or(`user_id.eq.${user.id},user_id.is.null`)
+      if (notificationsError) {
+        if (current) setPageError(notificationsError.message)
+        return
+      }
+      if (!rows?.length) {
+        if (current) setUnreadNotificationCount(0)
+        return
+      }
+      const { data: reads, error: readsError } = await client
+        .from('notification_reads')
+        .select('notification_id')
+        .eq('user_id', user.id)
+        .in('notification_id', rows.map((notification) => notification.id))
+      if (readsError) {
+        if (current) setPageError(readsError.message)
+        return
+      }
+      if (current) setUnreadNotificationCount(rows.length - (reads?.length ?? 0))
+    }
+    void loadUnreadCount()
+    const channel = client
+      .channel(`notification-count-${user.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, () => { void loadUnreadCount() })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notification_reads', filter: `user_id=eq.${user.id}` }, () => { void loadUnreadCount() })
+      .subscribe()
+    return () => {
+      current = false
+      void client.removeChannel(channel)
+    }
   }, [user?.id])
 
   useEffect(() => {
@@ -867,6 +1251,7 @@ function App() {
         isAdmin={isAdmin}
         onAdmin={() => navigate('/admin')}
         onHome={() => navigate('/')}
+        onNotificationRead={() => setUnreadNotificationCount((count) => Math.max(0, count - 1))}
         onProfileChange={setProfileRecord}
         profile={ownProfile}
         userId={user?.id ?? ''}
@@ -888,6 +1273,10 @@ function App() {
           </div>
           <div className="header-actions">
             {isAdmin && <button className="header-text-button" onClick={() => navigate('/admin')}><ShieldCheck size={16} /> Painel da Equipe</button>}
+            <button aria-label={`Notificações: ${unreadNotificationCount} não lidas`} className="icon-button notification-bell" onClick={() => navigate('/profile#notifications')} title="Notificações" type="button">
+              <Bell size={18} />
+              {unreadNotificationCount > 0 && <span className="notification-badge">{unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}</span>}
+            </button>
             <button aria-label="Meu perfil" className="icon-button" onClick={() => navigate('/profile')} title="Meu perfil" type="button"><UserRound size={18} /></button>
             <button aria-label="Nova conversa" className="icon-button new-chat-button" onClick={() => setShowNewChat(true)} title="Nova conversa">
               <Plus size={21} />
