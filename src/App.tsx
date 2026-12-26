@@ -14,6 +14,7 @@ import {
   MessageCircle,
   Plus,
   Phone,
+  Radio,
   Search,
   Send,
   ShieldCheck,
@@ -26,6 +27,7 @@ import {
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase, usernameEmail } from './lib/supabase'
 import { Avatar } from './components/Avatar'
+import ChannelsScreen from './ChannelsScreen'
 import CallOverlay from './CallOverlay'
 import { useCall } from './lib/useCall'
 import type { Conversation, Message, Profile } from './types'
@@ -60,6 +62,31 @@ type UserNotification = {
 }
 
 const QUICK_EMOJIS = ['😀', '😂', '😊', '😍', '🤔', '🙌', '👏', '👍', '👎', '🙏', '💚', '❤️', '🎉', '🔥', '✨', '💡', '✅', '👀', '🚀', '💪', '🤝', '☕', '📌', '🫡']
+
+function BottomNavigation({
+  route,
+  unreadMessageCount,
+  onNavigate,
+}: {
+  route: string
+  unreadMessageCount: number
+  onNavigate: (path: string) => void
+}) {
+  const activeTab = route === '/channels' ? '/channels' : route === '/profile' ? '/profile' : '/'
+  return (
+    <nav aria-label="Navegação principal" className="bottom-navigation">
+      <button aria-current={activeTab === '/channels' ? 'page' : undefined} className={activeTab === '/channels' ? 'bottom-nav-active' : ''} onClick={() => onNavigate('/channels')} type="button">
+        <Radio size={19} /><span>Canais</span>
+      </button>
+      <button aria-label={`Conversas${unreadMessageCount > 0 ? `, ${unreadMessageCount} mensagens não lidas` : ''}`} aria-current={activeTab === '/' ? 'page' : undefined} className={activeTab === '/' ? 'bottom-nav-active' : ''} onClick={() => onNavigate('/')} type="button">
+        <span className="bottom-nav-icon"><MessageCircle size={19} />{unreadMessageCount > 0 && <span className="bottom-nav-badge">{unreadMessageCount > 99 ? '99+' : unreadMessageCount}</span>}</span><span>Conversas</span>
+      </button>
+      <button aria-current={activeTab === '/profile' ? 'page' : undefined} className={activeTab === '/profile' ? 'bottom-nav-active' : ''} onClick={() => onNavigate('/profile')} type="button">
+        <UserRound size={19} /><span>Você</span>
+      </button>
+    </nav>
+  )
+}
 
 function getMediaUrl(path: string | null) {
   if (!supabase || !path) return ''
@@ -846,6 +873,7 @@ function App() {
   const [profileRecord, setProfileRecord] = useState<Profile | null>(null)
   const [profileLoadedUserId, setProfileLoadedUserId] = useState<string | null>(null)
   const [unreadNotificationCount, setUnreadNotificationCount] = useState(0)
+  const [unreadMessageCount, setUnreadMessageCount] = useState(0)
   const endOfMessages = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -878,6 +906,11 @@ function App() {
   function navigate(path: string) {
     window.history.pushState({}, '', path)
     setRoute(window.location.pathname)
+  }
+
+  function navigateMainTab(path: string) {
+    setMobileChatOpen(false)
+    navigate(path)
   }
 
   useEffect(() => {
@@ -951,6 +984,31 @@ function App() {
       void client.removeChannel(channel)
     }
   }, [user?.id])
+
+  const loadUnreadMessageCount = useCallback(async () => {
+    if (!supabase || !user) {
+      setUnreadMessageCount(0)
+      return
+    }
+    const { data, error } = await supabase.rpc('get_unread_message_count')
+    if (error) setPageError(error.message)
+    else setUnreadMessageCount(data ?? 0)
+  }, [user?.id])
+
+  useEffect(() => {
+    if (!user || !supabase) {
+      setUnreadMessageCount(0)
+      return
+    }
+    void loadUnreadMessageCount()
+    const client = supabase
+    const channel = client
+      .channel(`unread-message-count-${user.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, () => { void loadUnreadMessageCount() })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversation_reads', filter: `user_id=eq.${user.id}` }, () => { void loadUnreadMessageCount() })
+      .subscribe()
+    return () => { void client.removeChannel(channel) }
+  }, [user?.id, loadUnreadMessageCount])
 
   useEffect(() => {
     if (checkingSession || route !== '/admin') return
@@ -1080,6 +1138,21 @@ function App() {
       void client.removeChannel(channel)
     }
   }, [activeConversation?.id])
+
+  useEffect(() => {
+    if (!supabase || !user || !activeConversation || loadingMessages) return
+    supabase
+      .from('conversation_reads')
+      .upsert({
+        conversation_id: activeConversation.id,
+        user_id: user.id,
+        last_read_at: new Date().toISOString(),
+      }, { onConflict: 'conversation_id,user_id' })
+      .then(({ error }) => {
+        if (error) setPageError(error.message)
+        else void loadUnreadMessageCount()
+      })
+  }, [activeConversation?.id, loadingMessages, messages.length, user?.id, loadUnreadMessageCount])
 
   useEffect(() => {
     endOfMessages.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
@@ -1386,15 +1459,26 @@ function App() {
 
   if (route === '/profile') {
     return (
-      <ProfileScreen
-        isAdmin={isAdmin}
-        onAdmin={() => navigate('/admin')}
-        onHome={() => navigate('/')}
-        onNotificationRead={() => setUnreadNotificationCount((count) => Math.max(0, count - 1))}
-        onProfileChange={setProfileRecord}
-        profile={ownProfile}
-        userId={user?.id ?? ''}
-      />
+      <>
+        <ProfileScreen
+          isAdmin={isAdmin}
+          onAdmin={() => navigate('/admin')}
+          onHome={() => navigate('/')}
+          onNotificationRead={() => setUnreadNotificationCount((count) => Math.max(0, count - 1))}
+          onProfileChange={setProfileRecord}
+          profile={ownProfile}
+          userId={user?.id ?? ''}
+        />
+        <BottomNavigation onNavigate={navigateMainTab} route={route} unreadMessageCount={unreadMessageCount} />
+      </>
+    )
+  }
+  if (route === '/channels') {
+    return (
+      <>
+        <ChannelsScreen userId={user?.id ?? ''} />
+        <BottomNavigation onNavigate={navigateMainTab} route={route} unreadMessageCount={unreadMessageCount} />
+      </>
     )
   }
   if (route === '/admin') {
@@ -1403,6 +1487,7 @@ function App() {
   }
 
   return (
+    <>
     <main className="workspace">
       <section className={`conversation-panel ${mobileChatOpen ? 'mobile-hidden' : ''}`}>
         <header className="list-header">
@@ -1796,6 +1881,8 @@ function App() {
         />
       )}
     </main>
+    <BottomNavigation onNavigate={navigateMainTab} route={route} unreadMessageCount={unreadMessageCount} />
+    </>
   )
 }
 
