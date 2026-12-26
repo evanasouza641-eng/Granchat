@@ -4,21 +4,34 @@ import {
   Check,
   CheckCheck,
   ChevronRight,
+  ImagePlus,
   LoaderCircle,
   LogOut,
   MessageCircle,
-  MoreHorizontal,
   Plus,
+  Phone,
   Search,
   Send,
   ShieldCheck,
+  Smile,
   X,
+  Video,
 } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase, usernameEmail } from './lib/supabase'
+import { Avatar } from './components/Avatar'
+import CallOverlay from './CallOverlay'
+import { useCall } from './lib/useCall'
 import type { Conversation, Message, Profile } from './types'
 
 type AuthMode = 'login' | 'signup'
+
+const QUICK_EMOJIS = ['😀', '😂', '😊', '😍', '🤔', '🙌', '👏', '👍', '👎', '🙏', '💚', '❤️', '🎉', '🔥', '✨', '💡', '✅', '👀', '🚀', '💪', '🤝', '☕', '📌', '🫡']
+
+function getMediaUrl(path: string | null) {
+  if (!supabase || !path) return ''
+  return supabase.storage.from('chat-media').getPublicUrl(path).data.publicUrl
+}
 
 function formatTime(value: string | null) {
   if (!value) return ''
@@ -28,15 +41,6 @@ function formatTime(value: string | null) {
     return new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }).format(date)
   }
   return new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit' }).format(date)
-}
-
-function Avatar({ profile, size = 'normal' }: { profile: Pick<Profile, 'display_name' | 'username' | 'avatar_url'>; size?: 'normal' | 'small' | 'large' }) {
-  const initials = (profile.display_name || profile.username).trim().slice(0, 1).toUpperCase()
-  return (
-    <div className={`avatar avatar-${size}`} aria-label={profile.display_name || profile.username}>
-      {profile.avatar_url ? <img src={profile.avatar_url} alt="" /> : initials}
-    </div>
-  )
 }
 
 function AuthScreen() {
@@ -198,9 +202,21 @@ function App() {
   const [openingConversation, setOpeningConversation] = useState<string | null>(null)
   const [pageError, setPageError] = useState('')
   const [mobileChatOpen, setMobileChatOpen] = useState(false)
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false)
+  const [uploadingMedia, setUploadingMedia] = useState(false)
   const endOfMessages = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const user = session?.user
+  const call = useCall(
+    conversations.map((conversation) => ({
+      id: conversation.id,
+      contactId: conversation.contact.id,
+      contactName: conversation.contact.display_name,
+    })),
+    user?.id,
+    setPageError,
+  )
 
   useEffect(() => {
     if (!supabase) {
@@ -269,6 +285,9 @@ function App() {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, () => {
         void loadConversations()
       })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'conversations' }, () => {
+        void loadConversations()
+      })
       .subscribe()
     return () => { void client.removeChannel(channel) }
   }, [user, loadConversations])
@@ -284,7 +303,7 @@ function App() {
     setPageError('')
     client
       .from('messages')
-      .select('id,conversation_id,sender_id,body,created_at')
+      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
       .eq('conversation_id', activeConversation.id)
       .order('created_at', { ascending: true })
       .then(({ data, error }) => {
@@ -390,7 +409,7 @@ function App() {
     const { data, error } = await supabase
       .from('messages')
       .insert({ conversation_id: activeConversation.id, sender_id: user.id, body })
-      .select('id,conversation_id,sender_id,body,created_at')
+      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
       .single()
     if (error) {
       setMessageText(body)
@@ -406,6 +425,78 @@ function App() {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       void sendMessage()
+    }
+  }
+
+  function insertEmoji(emoji: string) {
+    const input = inputRef.current
+    const start = input?.selectionStart ?? messageText.length
+    const end = input?.selectionEnd ?? messageText.length
+    const nextText = `${messageText.slice(0, start)}${emoji}${messageText.slice(end)}`
+    setMessageText(nextText)
+    setShowEmojiPicker(false)
+    window.requestAnimationFrame(() => {
+      input?.focus()
+      input?.setSelectionRange(start + emoji.length, start + emoji.length)
+    })
+  }
+
+  async function uploadMedia(file: File) {
+    if (!supabase || !user || !activeConversation) return
+    const mediaType = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : null
+    if (!mediaType) {
+      setPageError('Escolha um arquivo de imagem ou vídeo compatível.')
+      return
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setPageError('O arquivo deve ter no máximo 100 MB.')
+      return
+    }
+    const allowedTypes = new Set([
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+      'video/mp4', 'video/webm', 'video/quicktime',
+    ])
+    if (!allowedTypes.has(file.type)) {
+      setPageError('Formato não aceito. Use JPEG, PNG, GIF, WebP, MP4, WebM ou MOV.')
+      return
+    }
+
+    setUploadingMedia(true)
+    setPageError('')
+    const extension = file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10)
+      || (mediaType === 'image' ? 'jpg' : 'mp4')
+    const objectPath = `${activeConversation.id}/${user.id}/${crypto.randomUUID()}.${extension}`
+    try {
+      const { error: uploadError } = await supabase.storage
+        .from('chat-media')
+        .upload(objectPath, file, { cacheControl: '3600', contentType: file.type, upsert: false })
+      if (uploadError) throw uploadError
+
+      const { data, error } = await supabase
+        .from('messages')
+        .insert({
+          conversation_id: activeConversation.id,
+          sender_id: user.id,
+          body: '',
+          media_path: objectPath,
+          media_type: mediaType,
+          media_name: file.name,
+        })
+        .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
+        .single()
+      if (error) {
+        const { error: cleanupError } = await supabase.storage.from('chat-media').remove([objectPath])
+        if (cleanupError) {
+          throw new Error(`${error.message} O arquivo enviado não pôde ser removido: ${cleanupError.message}`)
+        }
+        throw error
+      }
+      setMessages((current) => current.some((message) => message.id === data.id) ? current : [...current, data as Message])
+      void loadConversations()
+    } catch (caught) {
+      setPageError(caught instanceof Error ? caught.message : 'Não foi possível enviar o arquivo.')
+    } finally {
+      setUploadingMedia(false)
     }
   }
 
@@ -519,9 +610,44 @@ function App() {
                 <strong>{activeConversation.contact.display_name}</strong>
                 <span>@{activeConversation.contact.username}</span>
               </div>
+              <div className="chat-call-actions">
+                <button
+                  aria-label="Ligar por voz"
+                  className="icon-button"
+                  disabled={!call.readyConversationIds.has(activeConversation.id) || call.status !== 'idle'}
+                  onClick={() => void call.startCall({
+                    id: activeConversation.id,
+                    contactId: activeConversation.contact.id,
+                    contactName: activeConversation.contact.display_name,
+                  }, 'voice')}
+                  title="Ligação de voz"
+                  type="button"
+                >
+                  <Phone size={18} />
+                </button>
+                <button
+                  aria-label="Ligar por vídeo"
+                  className="icon-button"
+                  disabled={!call.readyConversationIds.has(activeConversation.id) || call.status !== 'idle'}
+                  onClick={() => void call.startCall({
+                    id: activeConversation.id,
+                    contactId: activeConversation.contact.id,
+                    contactName: activeConversation.contact.display_name,
+                  }, 'video')}
+                  title="Ligação de vídeo"
+                  type="button"
+                >
+                  <Video size={18} />
+                </button>
+              </div>
               <span className="chat-secure"><ShieldCheck size={15} /> Privado</span>
-              <button aria-label="Mais opções" className="icon-button chat-more" title="Mais opções"><MoreHorizontal size={21} /></button>
             </header>
+            {pageError && (
+              <div className="chat-error" role="alert">
+                <span>{pageError}</span>
+                <button aria-label="Dispensar aviso" onClick={() => setPageError('')} type="button"><X size={15} /></button>
+              </div>
+            )}
             <div className="message-area">
               <div className="chat-day-label"><span>CONVERSA DIRETA</span></div>
               {loadingMessages ? (
@@ -532,13 +658,32 @@ function App() {
                     const mine = message.sender_id === user?.id
                     const previous = messages[index - 1]
                     const showSender = !previous || previous.sender_id !== message.sender_id
+                    const mediaUrl = getMediaUrl(message.media_path)
                     return (
                       <div className={`message-line ${mine ? 'message-own' : 'message-incoming'} ${showSender ? 'message-first' : ''}`} key={message.id}>
                         {!mine && showSender && <Avatar profile={activeConversation.contact} size="small" />}
                         <div className="message-content">
                           {!mine && showSender && <span className="message-sender">{activeConversation.contact.display_name}</span>}
-                          <div className="message-bubble">
-                            <span>{message.body}</span>
+                          <div className={`message-bubble ${message.media_path ? 'message-with-media' : ''}`}>
+                            {mediaUrl && message.media_type === 'image' && (
+                              <img
+                                alt={message.media_name || 'Imagem enviada'}
+                                className="message-media-image"
+                                loading="lazy"
+                                src={mediaUrl}
+                              />
+                            )}
+                            {mediaUrl && message.media_type === 'video' && (
+                              <video
+                                aria-label={message.media_name || 'Vídeo enviado'}
+                                className="message-media-video"
+                                controls
+                                playsInline
+                                preload="metadata"
+                                src={mediaUrl}
+                              />
+                            )}
+                            {message.body && <span className="message-text">{message.body}</span>}
                             <span className="message-meta">
                               <time>{formatTime(message.created_at)}</time>
                               {mine && <Check size={13} />}
@@ -561,6 +706,55 @@ function App() {
             </div>
             <form className="composer" onSubmit={(event) => void sendMessage(event)}>
               <div className="composer-box">
+                <input
+                  ref={fileInputRef}
+                  accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime"
+                  aria-label="Selecionar foto ou vídeo"
+                  className="visually-hidden"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    if (file) void uploadMedia(file)
+                    event.currentTarget.value = ''
+                  }}
+                  type="file"
+                />
+                <button
+                  aria-label="Anexar foto ou vídeo"
+                  className="composer-tool-button"
+                  disabled={uploadingMedia}
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Anexar foto ou vídeo"
+                  type="button"
+                >
+                  {uploadingMedia ? <LoaderCircle className="spin" size={18} /> : <ImagePlus size={19} />}
+                </button>
+                <div className="emoji-picker-wrap">
+                  <button
+                    aria-expanded={showEmojiPicker}
+                    aria-label="Abrir seletor de emojis"
+                    className="composer-tool-button"
+                    onClick={() => setShowEmojiPicker((visible) => !visible)}
+                    title="Emojis"
+                    type="button"
+                  >
+                    <Smile size={19} />
+                  </button>
+                  {showEmojiPicker && (
+                    <div aria-label="Emojis rápidos" className="emoji-picker" role="dialog">
+                      {QUICK_EMOJIS.map((emoji) => (
+                        <button
+                          aria-label={`Inserir emoji ${emoji}`}
+                          key={emoji}
+                          onClick={() => insertEmoji(emoji)}
+                          title={emoji}
+                          type="button"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <input
                   ref={inputRef}
                   aria-label="Digite uma mensagem"
@@ -636,6 +830,28 @@ function App() {
             <footer className="modal-foot"><ShieldCheck size={15} /> Apenas pessoas cadastradas no Granchat</footer>
           </section>
         </div>
+      )}
+      {call.call && (
+        <CallOverlay
+          call={call.call}
+          cameraOff={call.cameraOff}
+          duration={call.duration}
+          localStream={call.localStream}
+          muted={call.muted}
+          onAccept={() => void call.acceptCall()}
+          onEnd={() => void call.endCall()}
+          onReject={() => void call.rejectCall()}
+          onToggleCamera={call.toggleCamera}
+          onToggleMute={call.toggleMute}
+          profile={conversations.find((item) => item.id === call.call?.id)?.contact ?? {
+            id: call.call.contactId,
+            username: call.call.contactName,
+            display_name: call.call.contactName,
+            avatar_url: null,
+          }}
+          remoteStream={call.remoteStream}
+          status={call.status}
+        />
       )}
     </main>
   )

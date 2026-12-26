@@ -22,4 +22,7 @@ export type Message = {
   sender_id: string
   body: string
   created_at: string
+  media_path: string | null
+  media_type: 'image' | 'video' | null
+  media_name: string | null
 }
