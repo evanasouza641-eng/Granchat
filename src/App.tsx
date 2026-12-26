@@ -10,6 +10,7 @@ import {
   ImagePlus,
   LoaderCircle,
   LogOut,
+  Mic,
   MessageCircle,
   Plus,
   Phone,
@@ -17,6 +18,7 @@ import {
   Send,
   ShieldCheck,
   Smile,
+  Trash2,
   X,
   Video,
   UserRound,
@@ -838,6 +840,8 @@ function App() {
   const [mobileChatOpen, setMobileChatOpen] = useState(false)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [uploadingMedia, setUploadingMedia] = useState(false)
+  const [recordingAudio, setRecordingAudio] = useState(false)
+  const [recordingSeconds, setRecordingSeconds] = useState(0)
   const [route, setRoute] = useState(window.location.pathname)
   const [profileRecord, setProfileRecord] = useState<Profile | null>(null)
   const [profileLoadedUserId, setProfileLoadedUserId] = useState<string | null>(null)
@@ -845,7 +849,21 @@ function App() {
   const endOfMessages = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recordingStreamRef = useRef<MediaStream | null>(null)
+  const recordingChunksRef = useRef<Blob[]>([])
+  const recordingTimerRef = useRef<number | null>(null)
+  const recordingStartedAtRef = useRef(0)
+  const sendRecordingRef = useRef(false)
   const user = session?.user
+
+  useEffect(() => () => {
+    if (recordingTimerRef.current !== null) window.clearInterval(recordingTimerRef.current)
+    sendRecordingRef.current = false
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') recorderRef.current.stop()
+    recordingStreamRef.current?.getTracks().forEach((track) => track.stop())
+  }, [])
+
   const fallbackProfile: Profile = {
     id: user?.id ?? '',
     username: (user?.user_metadata.username as string | undefined) ?? user?.email?.split('@')[0] ?? 'voce',
@@ -1036,7 +1054,7 @@ function App() {
     setPageError('')
     client
       .from('messages')
-      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
+      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name,media_url')
       .eq('conversation_id', activeConversation.id)
       .order('created_at', { ascending: true })
       .then(({ data, error }) => {
@@ -1142,7 +1160,7 @@ function App() {
     const { data, error } = await supabase
       .from('messages')
       .insert({ conversation_id: activeConversation.id, sender_id: user.id, body })
-      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
+      .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name,media_url')
       .single()
     if (error) {
       setMessageText(body)
@@ -1181,6 +1199,7 @@ function App() {
       setPageError('Escolha um arquivo de imagem ou vídeo compatível.')
       return
     }
+
     if (file.size > 100 * 1024 * 1024) {
       setPageError('O arquivo deve ter no máximo 100 MB.')
       return
@@ -1215,7 +1234,7 @@ function App() {
           media_type: mediaType,
           media_name: file.name,
         })
-        .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name')
+        .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name,media_url')
         .single()
       if (error) {
         const { error: cleanupError } = await supabase.storage.from('chat-media').remove([objectPath])
@@ -1231,6 +1250,126 @@ function App() {
     } finally {
       setUploadingMedia(false)
     }
+  }
+
+  async function uploadAudio(blob: Blob, mimeType: string) {
+    if (!supabase || !user || !activeConversation) return
+    if (blob.size > 100 * 1024 * 1024) {
+      setPageError('O áudio deve ter no máximo 100 MB.')
+      return
+    }
+
+    const normalizedMimeType = mimeType.split(';', 1)[0].trim().toLowerCase()
+    const extensions: Record<string, string> = {
+      'audio/mp4': 'm4a',
+      'audio/x-m4a': 'm4a',
+      'audio/aac': 'aac',
+      'audio/webm': 'webm',
+      'audio/ogg': 'ogg',
+      'audio/mpeg': 'mp3',
+    }
+    const extension = extensions[normalizedMimeType]
+    if (!extension) {
+      setPageError(`Formato de áudio não aceito: ${mimeType}`)
+      return
+    }
+
+    setUploadingMedia(true)
+    setPageError('')
+    const objectPath = `${activeConversation.id}/${user.id}/${crypto.randomUUID()}.${extension}`
+    try {
+      const { error: uploadError } = await supabase.storage
+        .from('chat-media')
+        .upload(objectPath, blob, { cacheControl: '3600', contentType: normalizedMimeType, upsert: false })
+      if (uploadError) throw uploadError
+
+      const mediaUrl = supabase.storage.from('chat-media').getPublicUrl(objectPath).data.publicUrl
+      const { data, error } = await supabase
+        .from('messages')
+        .insert({
+          conversation_id: activeConversation.id,
+          sender_id: user.id,
+          body: '',
+          media_path: objectPath,
+          media_type: 'audio',
+          media_name: `Mensagem de áudio.${extension}`,
+          media_url: mediaUrl,
+        })
+        .select('id,conversation_id,sender_id,body,created_at,media_path,media_type,media_name,media_url')
+        .single()
+      if (error) {
+        const { error: cleanupError } = await supabase.storage.from('chat-media').remove([objectPath])
+        if (cleanupError) {
+          throw new Error(`${error.message} O áudio enviado não pôde ser removido: ${cleanupError.message}`)
+        }
+        throw error
+      }
+      setMessages((current) => current.some((message) => message.id === data.id) ? current : [...current, data as Message])
+      void loadConversations()
+    } catch (caught) {
+      setPageError(caught instanceof Error ? caught.message : 'Não foi possível enviar o áudio.')
+    } finally {
+      setUploadingMedia(false)
+    }
+  }
+
+  async function startAudioRecording() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setPageError('Este navegador não oferece suporte à gravação de áudio.')
+      return
+    }
+
+    setPageError('')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      recordingStreamRef.current = stream
+      const supportedTypes = typeof MediaRecorder.isTypeSupported === 'function'
+        ? ['audio/mp4', 'audio/webm'].filter((type) => MediaRecorder.isTypeSupported(type))
+        : []
+      const mimeType = supportedTypes[0]
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
+      recorderRef.current = recorder
+      recordingChunksRef.current = []
+      sendRecordingRef.current = false
+      recorder.ondataavailable = (event) => {
+        if (event.data.size) recordingChunksRef.current.push(event.data)
+      }
+      recorder.onstop = () => {
+        const blobType = recorder.mimeType || recordingChunksRef.current[0]?.type || 'audio/webm'
+        const blob = new Blob(recordingChunksRef.current, { type: blobType })
+        const shouldSend = sendRecordingRef.current
+        recordingChunksRef.current = []
+        recorderRef.current = null
+        recordingStreamRef.current?.getTracks().forEach((track) => track.stop())
+        recordingStreamRef.current = null
+        if (recordingTimerRef.current !== null) window.clearInterval(recordingTimerRef.current)
+        recordingTimerRef.current = null
+        setRecordingAudio(false)
+        setRecordingSeconds(0)
+        if (shouldSend && blob.size) void uploadAudio(blob, blobType)
+      }
+      recorder.start()
+      recordingStartedAtRef.current = Date.now()
+      setRecordingSeconds(0)
+      setRecordingAudio(true)
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000))
+      }, 250)
+    } catch (caught) {
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop())
+      recordingStreamRef.current = null
+      recorderRef.current = null
+      setRecordingAudio(false)
+      setPageError(caught instanceof Error ? caught.message : 'Não foi possível iniciar a gravação.')
+    }
+  }
+
+  function finishAudioRecording(send: boolean) {
+    const recorder = recorderRef.current
+    if (!recorder) return
+    sendRecordingRef.current = send
+    if (recorder.state === 'inactive') return
+    recorder.stop()
   }
 
   async function signOut() {
@@ -1409,13 +1548,16 @@ function App() {
                     const mine = message.sender_id === user?.id
                     const previous = messages[index - 1]
                     const showSender = !previous || previous.sender_id !== message.sender_id
-                    const mediaUrl = getMediaUrl(message.media_path)
+                    const mediaUrl = message.media_url || getMediaUrl(message.media_path)
+                    const isAudio = message.media_type === 'audio'
+                      || message.media_type?.startsWith('audio/')
+                      || (!message.media_type && /\.(mp4|m4a|aac|webm|ogg|mp3)(?:$|[?#])/i.test(mediaUrl))
                     return (
                       <div className={`message-line ${mine ? 'message-own' : 'message-incoming'} ${showSender ? 'message-first' : ''}`} key={message.id}>
                         {!mine && showSender && <Avatar profile={activeConversation.contact} size="small" />}
                         <div className="message-content">
                           {!mine && showSender && <span className="message-sender">{activeConversation.contact.display_name}</span>}
-                          <div className={`message-bubble ${message.media_path ? 'message-with-media' : ''}`}>
+                          <div className={`message-bubble ${message.media_path || message.media_url ? 'message-with-media' : ''}`}>
                             {mediaUrl && message.media_type === 'image' && (
                               <img
                                 alt={message.media_name || 'Imagem enviada'}
@@ -1428,6 +1570,16 @@ function App() {
                               <video
                                 aria-label={message.media_name || 'Vídeo enviado'}
                                 className="message-media-video"
+                                controls
+                                playsInline
+                                preload="metadata"
+                                src={mediaUrl}
+                              />
+                            )}
+                            {mediaUrl && isAudio && (
+                              <audio
+                                aria-label="Mensagem de áudio"
+                                className="message-media-audio"
                                 controls
                                 playsInline
                                 preload="metadata"
@@ -1456,69 +1608,107 @@ function App() {
               )}
             </div>
             <form className="composer" onSubmit={(event) => void sendMessage(event)}>
-              <div className="composer-box">
-                <input
-                  ref={fileInputRef}
-                  accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime"
-                  aria-label="Selecionar foto ou vídeo"
-                  className="visually-hidden"
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0]
-                    if (file) void uploadMedia(file)
-                    event.currentTarget.value = ''
-                  }}
-                  type="file"
-                />
-                <button
-                  aria-label="Anexar foto ou vídeo"
-                  className="composer-tool-button"
-                  disabled={uploadingMedia}
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Anexar foto ou vídeo"
-                  type="button"
-                >
-                  {uploadingMedia ? <LoaderCircle className="spin" size={18} /> : <ImagePlus size={19} />}
-                </button>
-                <div className="emoji-picker-wrap">
-                  <button
-                    aria-expanded={showEmojiPicker}
-                    aria-label="Abrir seletor de emojis"
-                    className="composer-tool-button"
-                    onClick={() => setShowEmojiPicker((visible) => !visible)}
-                    title="Emojis"
-                    type="button"
-                  >
-                    <Smile size={19} />
-                  </button>
-                  {showEmojiPicker && (
-                    <div aria-label="Emojis rápidos" className="emoji-picker" role="dialog">
-                      {QUICK_EMOJIS.map((emoji) => (
-                        <button
-                          aria-label={`Inserir emoji ${emoji}`}
-                          key={emoji}
-                          onClick={() => insertEmoji(emoji)}
-                          title={emoji}
-                          type="button"
-                        >
-                          {emoji}
-                        </button>
-                      ))}
+              <div className={`composer-box ${recordingAudio ? 'composer-box-recording' : ''}`}>
+                {recordingAudio ? (
+                  <div className="recording-controls">
+                    <div className="recording-indicator">
+                      <span className="recording-dot" />
+                      Gravando {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}
                     </div>
-                  )}
-                </div>
-                <input
-                  ref={inputRef}
-                  aria-label="Digite uma mensagem"
-                  autoComplete="off"
-                  maxLength={4000}
-                  onChange={(event) => setMessageText(event.target.value)}
-                  onKeyDown={handleComposerKey}
-                  placeholder={`Mensagem para ${activeConversation.contact.display_name.split(' ')[0]}...`}
-                  value={messageText}
-                />
-                <button aria-label="Enviar mensagem" className="send-button" disabled={!messageText.trim()} type="submit">
-                  <Send size={17} />
-                </button>
+                    <button
+                      aria-label="Cancelar gravação"
+                      className="recording-action recording-cancel"
+                      onClick={() => finishAudioRecording(false)}
+                      type="button"
+                    >
+                      <Trash2 size={18} />
+                    </button>
+                    <button
+                      aria-label="Enviar áudio"
+                      className="recording-action recording-send"
+                      onClick={() => finishAudioRecording(true)}
+                      type="button"
+                    >
+                      <Check size={18} />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,video/quicktime"
+                      aria-label="Selecionar foto ou vídeo"
+                      className="visually-hidden"
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0]
+                        if (file) void uploadMedia(file)
+                        event.currentTarget.value = ''
+                      }}
+                      type="file"
+                    />
+                    <button
+                      aria-label="Anexar foto ou vídeo"
+                      className="composer-tool-button"
+                      disabled={uploadingMedia}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Anexar foto ou vídeo"
+                      type="button"
+                    >
+                      {uploadingMedia ? <LoaderCircle className="spin" size={18} /> : <ImagePlus size={19} />}
+                    </button>
+                    <div className="emoji-picker-wrap">
+                      <button
+                        aria-expanded={showEmojiPicker}
+                        aria-label="Abrir seletor de emojis"
+                        className="composer-tool-button"
+                        onClick={() => setShowEmojiPicker((visible) => !visible)}
+                        title="Emojis"
+                        type="button"
+                      >
+                        <Smile size={19} />
+                      </button>
+                      {showEmojiPicker && (
+                        <div aria-label="Emojis rápidos" className="emoji-picker" role="dialog">
+                          {QUICK_EMOJIS.map((emoji) => (
+                            <button
+                              aria-label={`Inserir emoji ${emoji}`}
+                              key={emoji}
+                              onClick={() => insertEmoji(emoji)}
+                              title={emoji}
+                              type="button"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <input
+                      ref={inputRef}
+                      aria-label="Digite uma mensagem"
+                      autoComplete="off"
+                      maxLength={4000}
+                      onChange={(event) => setMessageText(event.target.value)}
+                      onKeyDown={handleComposerKey}
+                      placeholder={`Mensagem para ${activeConversation.contact.display_name.split(' ')[0]}...`}
+                      value={messageText}
+                    />
+                    {messageText.trim() ? (
+                      <button aria-label="Enviar mensagem" className="send-button" type="submit"><Send size={17} /></button>
+                    ) : (
+                      <button
+                        aria-label="Gravar áudio"
+                        className="send-button microphone-button"
+                        disabled={uploadingMedia}
+                        onClick={() => void startAudioRecording()}
+                        title="Gravar áudio"
+                        type="button"
+                      >
+                        <Mic size={17} />
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
               <span className="composer-hint">Enter para enviar <span>·</span> Suas mensagens são privadas</span>
             </form>
