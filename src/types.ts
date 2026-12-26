@@ -3,6 +3,7 @@ export type Profile = {
   username: string
   display_name: string
   avatar_url: string | null
+  is_verified: boolean
 }
 
 export type Conversation = {

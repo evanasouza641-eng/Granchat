@@ -20,12 +20,13 @@ Em **Authentication → Providers → Email**, desative **Confirm email**. A tel
 
 - Cadastro/login exclusivamente com `@usuário` e senha.
 - Busca de perfis e conversas diretas individuais.
+- Fotos de perfil, solicitações de selo de verificação e painel da equipe para análise.
 - Mensagens, fotos e vídeos em tempo real, além de um seletor rápido de emojis.
 - Ligações de voz e vídeo com WebRTC e sinalização Broadcast privada do Supabase Realtime.
 - Uploads no bucket público `chat-media`, limitado a 100 MB e a formatos comuns de imagem/vídeo.
 - PWA instalável, ícone, manifest, cache do shell e layout compatível com a safe area do iPhone.
 
-O bucket `chat-media` é público: qualquer pessoa com o link direto de uma mídia pode visualizá-la. O envio exige autenticação e participação na conversa. Ligações pedem permissão de microfone/câmera, exigem HTTPS fora de `localhost` e usam servidores STUN; para redes restritivas, configure um servidor TURN na infraestrutura WebRTC.
+Os buckets `chat-media` e `avatars` são públicos: qualquer pessoa com o link direto pode visualizar os arquivos. O envio de mídia exige autenticação e participação na conversa; avatares só podem ser enviados pelo próprio usuário. Ligações pedem permissão de microfone/câmera, exigem HTTPS fora de `localhost` e usam servidores STUN; para redes restritivas, configure um servidor TURN na infraestrutura WebRTC.
 
 ## Build
 
