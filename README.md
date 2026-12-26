@@ -20,7 +20,7 @@ Em **Authentication → Providers → Email**, desative **Confirm email**. A tel
 
 - Cadastro/login exclusivamente com `@usuário` e senha.
 - Busca de perfis e conversas diretas individuais.
-- Fotos de perfil, solicitações de selo de verificação e painel da equipe para análise.
+- Fotos de perfil, solicitações de selo de verificação, suporte e notificações, com painel da equipe para análise e respostas.
 - Mensagens, fotos e vídeos em tempo real, além de um seletor rápido de emojis.
 - Ligações de voz e vídeo com WebRTC e sinalização Broadcast privada do Supabase Realtime.
 - Uploads no bucket público `chat-media`, limitado a 100 MB e a formatos comuns de imagem/vídeo.
