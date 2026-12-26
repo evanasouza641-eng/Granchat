@@ -1,6 +1,6 @@
 # Granchat
 
-Mensagens diretas para equipes: uma lista de conversas, chat em tempo real e nenhuma distração com status, canais ou números de telefone.
+Mensagens diretas privadas e canais em tempo real para equipes, sem números de telefone.
 
 ## Executar localmente
 
@@ -20,10 +20,11 @@ Em **Authentication → Providers → Email**, desative **Confirm email**. A tel
 
 - Cadastro/login exclusivamente com `@usuário` e senha.
 - Busca de perfis e conversas diretas individuais.
+- Canais para seguir e descobrir, com publicações de texto, links, fotos, vídeos e áudios; somente o proprietário publica.
 - Fotos de perfil, solicitações de selo de verificação, suporte e notificações, com painel da equipe para análise e respostas.
-- Mensagens, fotos e vídeos em tempo real, além de um seletor rápido de emojis.
+- Mensagens diretas, publicações de canais, fotos, vídeos e áudios em tempo real, além de um seletor rápido de emojis.
 - Ligações de voz e vídeo com WebRTC e sinalização Broadcast privada do Supabase Realtime.
-- Uploads no bucket público `chat-media`, limitado a 100 MB e a formatos comuns de imagem/vídeo.
+- Uploads de mídia no bucket público `chat-media`, limitados a 100 MB e a formatos comuns de imagem, vídeo e áudio.
 - PWA instalável, ícone, manifest, cache do shell e layout compatível com a safe area do iPhone.
 
 Os buckets `chat-media` e `avatars` são públicos: qualquer pessoa com o link direto pode visualizar os arquivos. O envio de mídia exige autenticação e participação na conversa; avatares só podem ser enviados pelo próprio usuário. Ligações pedem permissão de microfone/câmera, exigem HTTPS fora de `localhost` e usam servidores STUN; para redes restritivas, configure um servidor TURN na infraestrutura WebRTC.
